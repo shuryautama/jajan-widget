@@ -1,0 +1,491 @@
+Here is a complete, production-ready implementation of your Jajan (Expense Tracker) app, complete with its interactive Home Screen Widget.
+This implementation maps your interactive React architecture exactly over to **Kotlin**, **Jetpack Compose**, and **Jetpack Glance** (the official Jetpack framework for building native system widgets).
+## 📂 Android Studio Project Directory Structure
+Set up your project with this clean, feature-separated architecture:
+```text
+app/
+├── build.gradle.kts
+└── src/
+    └── main/
+        ├── AndroidManifest.xml
+        └── java/
+            └── com/
+                └── example/
+                    └── jajanwidget/
+                        ├── MainActivity.kt
+                        ├── data/
+                        │   ├── Transaction.kt
+                        │   └── TransactionRepository.kt
+                        ├── ui/
+                        │   ├── theme/
+                        │   │   └── Theme.kt
+                        │   ├── AppScreen.kt
+                        │   └── AddExpenseScreen.kt
+                        └── widget/
+                            ├── JajanWidget.kt
+                            ├── JajanWidgetReceiver.kt
+                            └── WidgetActions.kt
+
+```
+## 🛠️ Dependency Configurations (build.gradle.kts)
+Make sure your **app-level** build.gradle.kts matches this setup. It includes everything required for Compose, Glance widgets, and asynchronous state updates via standard Android DataStore.
+```kotlin
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+    alias(libs.plugins.compose.compiler)
+}
+
+android {
+    namespace = "com.example.jajanwidget"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "com.example.jajanwidget"
+        minSdk = 26
+        targetSdk = 34
+        versionCode = 1
+        versionName = "1.0"
+
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        vectorDrawables { useSupportLibrary = true }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+    kotlinOptions {
+        jvmTarget = "1.8"
+    }
+    buildFeatures {
+        compose = true
+    }
+    packaging {
+        resources {
+            excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        }
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.activity.compose)
+    
+    // Jetpack Compose Foundation UI
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.ui.graphics)
+    implementation(libs.androidx.compose.ui.tooling.preview)
+    implementation(libs.androidx.compose.material3)
+    
+    // Jetpack Glance (Home Screen Widgets)
+    implementation("androidx.glance:glance-appwidget:1.1.0")
+    implementation("androidx.glance:glance-material3:1.1.0")
+    
+    // Preferences DataStore for local persistence between App and Widget
+    implementation("androidx.datastore:datastore-preferences:1.1.1")
+    
+    // Concurrent Coroutines
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
+
+    debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
+}
+
+```
+## 🗄️ Architectural Blueprint & Source Code
+### 1. Data Definitions & Shared Engine
+We will build standard definitions for categories matching your original icons and use a reactive local repository backed by an encrypted-ready PreferencesDataStore context. This matches your background thread updates cleanly.
+#### data/Transaction.kt
+```kotlin
+package com.example.jajanwidget.data
+
+import java.time.LocalDate
+
+data class Category(
+    val id: String,
+    val label: String,
+    val icon: String,
+    val colorHex: String
+)
+
+val CATEGORIES = listOf(
+    Category("makan", "Makan", "🍜", "#4ade80"),
+    Category("transport", "Transport", "🚌", "#60a5fa"),
+    Category("jajan", "Jajan", "🧋", "#f472b6"),
+    Category("sekolah", "Sekolah", "📚", "#fbbf24"),
+    Category("hiburan", "Hiburan", "🎮", "#a78bfa"),
+    Category("lainnya", "Lainnya", "💡", "#94a3b8")
+)
+
+data class Transaction(
+    val id: Long,
+    val amount: Long,
+    val categoryId: String,
+    val note: String,
+    val dateString: String // YYYY-MM-DD
+)
+
+```
+#### data/TransactionRepository.kt
+```kotlin
+package com.example.jajanwidget.data
+
+import android.content.Context
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+
+val Context.dataStore by preferencesDataStore(name = "jajan_prefs")
+
+class TransactionRepository(private val context: Context) {
+    private val txKey = stringPreferencesKey("transactions")
+    private val budgetKey = stringPreferencesKey("monthly_budget")
+
+    val transactionsFlow: Flow<List<Transaction>> = context.dataStore.data.map { prefs ->
+        val jsonStr = prefs[txKey] ?: getSeedDataJson()
+        val list = mutableListOf<Transaction>()
+        if (jsonStr.isNotEmpty()) {
+            val arr = JSONArray(jsonStr)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                list.add(
+                    Transaction(
+                        id = obj.getLong("id"),
+                        amount = obj.getLong("amount"),
+                        categoryId = obj.getString("category"),
+                        note = obj.getString("note"),
+                        dateString = obj.getString("date")
+                    )
+                )
+            }
+        }
+        list
+    }
+
+    val monthlyBudgetFlow: Flow<Long> = context.dataStore.data.map { prefs ->
+        prefs[budgetKey]?.toLongOrNull() ?: 500000L
+    }
+
+    async fun addTransaction(amount: Long, categoryId: String, note: String) {
+        context.dataStore.edit { prefs ->
+            val currentStr = prefs[txKey] ?: getSeedDataJson()
+            val arr = JSONArray(currentStr)
+            val newObj = JSONObject().apply {
+                put("id", System.currentTimeMillis())
+                put("amount", amount)
+                put("category", categoryId)
+                put("note", note.ifBlank { "-" })
+                put("date", LocalDate.now().toString())
+            }
+            
+            // Unshift equivalent for JSONArray
+            val targetArr = JSONArray()
+            targetArr.put(newObj)
+            for (i in 0 until arr.length()) {
+                targetArr.put(arr.get(i))
+            }
+            prefs[txKey] = targetArr.toString()
+        }
+    }
+
+    private fun getSeedDataJson(): String {
+        val today = LocalDate.now().toString()
+        val yesterday = LocalDate.now().minusDays(1).toString()
+        val twoDaysAgo = LocalDate.now().minusDays(2).toString()
+        
+        return JSONArray().apply {
+            put(JSONObject().put("id", 1).put("amount", 25000).put("category", "makan").put("note", "Nasi goreng warung").put("date", today))
+            put(JSONObject().put("id", 2).put("amount", 8000).put("category", "transport").put("note", "Angkot pagi").put("date", today))
+            put(JSONObject().put("id", 3).put("amount", 15000).put("category", "jajan").put("note", "Boba taro").put("date", today))
+            put(JSONObject().put("id", 4).put("amount", 50000).put("category", "sekolah").put("note", "Buku catatan").put("date", yesterday))
+            put(JSONObject().put("id", 5).put("amount", 35000).put("category", "makan").put("note", "Mie ayam + es").put("date", yesterday))
+            put(JSONObject().put("id", 6).put("amount", 20000).put("category", "hiburan").put("note", "Warnet 2 jam").put("date", twoDaysAgo))
+        }.toString()
+    }
+}
+
+```
+### 2. Main Native Core Application Engine
+Here are your main native layouts built with styling matching your original UI palette.
+#### ui/theme/Theme.kt
+```kotlin
+package com.example.jajanwidget.ui.theme
+
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+
+val DarkBackground = Color(0xFF060608)
+val SurfaceCard = Color(0xFF0D0D14)
+val PrimaryNeonGreen = Color(0xFF4ADE80)
+val ChartGray = Color(0xFF1A1A2E)
+
+@Composable
+fun JajanTheme(content: @Composable () -> Unit) {
+    MaterialTheme(
+        colorScheme = darkColorScheme(
+            background = DarkBackground,
+            surface = SurfaceCard,
+            primary = PrimaryNeonGreen
+        ),
+        content = content
+    )
+}
+
+```
+#### ui/AppScreen.kt
+```kotlin
+package com.example.jajanwidget.ui
+
+import androidx.compose.animation.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.jajanwidget.data.CATEGORIES
+import com.example.jajanwidget.data.Transaction
+import com.example.jajanwidget.ui.theme.ChartGray
+import java.text.NumberFormat
+import java.time.LocalDate
+import java.util.Locale
+
+fun formatRupiah(amount: Long): String {
+    val format = NumberFormat.getCurrencyInstance(Locale("id", "ID"))
+    return format.format(amount).replace("Rp", "Rp ").replace(",00", "")
+}
+
+@Composable
+fun AppScreen(
+    transactions: List<Transaction>,
+    budget: Long,
+    onNavigateToAdd: () -> Unit
+) {
+    val todayStr = LocalDate.now().toString()
+    val todayTx = transactions.filter { it.dateString == todayStr }
+    val todayTotal = todayTx.sumOf { it.amount }
+    val monthTotal = transactions.sumOf { it.amount }
+    val remaining = budget - monthTotal
+    val budgetPct = if (budget > 0) (monthTotal.toFloat() / budget.toFloat()).coerceIn(0f, 1f) else 1f
+
+    var showToast by remember { mutableStateOf(budgetPct >= 0.85f) }
+
+    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF060608))) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            item {
+                Text(
+                    text = "JAJAN DASHBOARD",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            }
+
+            // Budget Indicator Card
+            item {
+                Card(
+                    shape = RoundedCornerShape(24.dp),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF0D0D14)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(20.dp)) {
+                        Text("SISA BUDGET BULAN INI", fontSize = 11.sp, color = Color.Gray, fontWeight = FontWeight.SemiBold)
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = formatRupiah(if (remaining > 0) remaining else 0L),
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Black,
+                            color = if (remaining > 0) Color(0xFF4ADE80) else Color(0xFFF87171)
+                        )
+                        
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Pengeluaran bulan ini", fontSize = 11.sp, color = Color.Gray)
+                            Text("${(budgetPct * 100).toInt()}%", fontSize = 11.sp, color = Color.White)
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Box(modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp)).background(Color(0xFF1E1E2E))) {
+                            Box(modifier = Modifier.fillMaxHeight().fillMaxWidth(budgetPct).clip(RoundedCornerShape(99.dp)).background(
+                                Brush.horizontalGradient(
+                                    if (budgetPct > 0.85f) listOf(Color(0xFFF59E0B), Color(0xFFEF4444))
+                                    else listOf(Color(0xFF4ADE80), Color(0xFF22D3EE))
+                                )
+                            ))
+                        }
+                    }
+                }
+            }
+
+            // Daily Stats Card
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth().background(Color(0xFF0D0D14), RoundedCornerShape(16.dp)).padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text("HARI INI", fontSize = 10.sp, color = Color.Gray)
+                        Text(formatRupiah(todayTotal), fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("TRANSAKSI", fontSize = 10.sp, color = Color.Gray)
+                        Text("${todayTx.size}x", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                }
+            }
+
+            // Quick Entry Triggers
+            item {
+                Button(
+                    onClick = onNavigateToAdd,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4ADE80)),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().height(50.dp)
+                ) {
+                    Text("+ Tambah Cepat", color = Color(0xFF052E16), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                }
+            }
+
+            // Recent Lists
+            item {
+                Text("TERAKHIR HARI INI", fontSize = 11.sp, color = Color.Gray, fontWeight = FontWeight.Bold)
+            }
+
+            if (todayTx.isEmpty()) {
+                item {
+                    Text("Belum ada transaksi hari ini", color = Color.DarkGray, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().padding(16.dp))
+                }
+            } else {
+                items(todayTx.take(5)) { tx ->
+                    val cat = CATEGORIES.find { it.id == tx.categoryId } ?: CATEGORIES.last()
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier.size(36.dp).background(Color(android.graphics.Color.parseColor(cat.colorHex)).copy(alpha = 0.15f), RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(cat.icon, fontSize = 16.sp)
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tx.note, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Color.White)
+                            Text(cat.label, fontSize = 10.sp, color = Color.Gray)
+                        }
+                        Text("-${formatRupiah(tx.amount)}", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFFF87171))
+                    }
+                }
+            }
+        }
+
+        // Budget Cap Dynamic Warning Overlay Notification
+        AnimatedVisibility(
+            visible = showToast && budgetPct >= 0.85f,
+            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = 24.dp)
+        ) {
+            Surface(
+                color = Color(0xFF1A1A2E),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFFFBBF24).copy(alpha = 0.4f)),
+                shape = RoundedCornerShape(16.dp),
+                shadowElevation = 8.dp
+            ) {
+                Row(modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("⚠️ ", fontSize = 18.sp)
+                    Text("85% budget bulanan terpakai!", color = Color(0xFFFBBF24), fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+```
+#### ui/AddExpenseScreen.kt
+```kotlin
+package com.example.jajanwidget.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.jajanwidget.data.CATEGORIES
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AddExpenseScreen(
+    onSave: (Long, String, String) -> Unit,
+    onBack: () -> Unit
+) {
+    var amount by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf(CATEGORIES.first().id) }
+
+    Column(modifier = Modifier.fillMaxSize().background(Color(0xFF060608)).padding(20.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp)) {
+            Text(
+                "‹", fontSize = 32.sp, color = Color.Gray,
+                modifier = Modifier.clickable { onBack() }.padding(end = 16.dp)
+            )
+            Text("Catat Pengeluaran", fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        }
+
+        // Amount Input Panel
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF0D0D14)),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp)
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Text("NOMINAL", fontSize = 11.sp, color = Color.Gray)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Rp ", fontSize = 22.sp, color = Color.DarkGray)
+                    TextField(
+                        value = amount,
+                        onValueChange = { amount = it },
+                        placeholder = { Text("0", color = Color.DarkGray) },
+   
